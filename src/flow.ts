@@ -1204,6 +1204,8 @@ export async function createCharacter(c: CharacterParams, job?: Job): Promise<{ 
     await page.getByRole("button", { name: "Upload", exact: true }).click();
     await (await chooser).setFiles(image);
   }
+  // The first upload in an account asks once for "Rights to use this image"; the build waits behind it.
+  await acceptRightsNotice(page);
   await page.waitForURL(/\/character\/[0-9a-f-]{36}/, { timeout: 90_000 });
   const url = page.url();
 
@@ -1794,4 +1796,13 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
 
   if (balance !== undefined && left !== undefined) job.credits = balance - left;
   return files;
+}
+
+// Flow asks once per account, on the first upload, to confirm the rights to the image ("I agree").
+async function acceptRightsNotice(page: Page): Promise<void> {
+  const agree = page.getByRole("button", { name: "I agree", exact: true });
+  if (await agree.waitFor({ state: "visible", timeout: 6_000 }).then(() => true).catch(() => false)) {
+    await agree.click();
+    await pause(page, 1000);
+  }
 }
