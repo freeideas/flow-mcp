@@ -458,6 +458,17 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
       await pause(page, 1200);
       option = optionByName(list, assetName);
       if (await option.isVisible().catch(() => false)) break;
+      // A tab loads only its first screenful (the Voices tab showed 15 of 30 voices, 2026-12-03), so a name further
+      // down is never in the list until it is scrolled or searched for. Searching is the surer of the two.
+      const search = page.getByPlaceholder("Search assets");
+      if (await search.isVisible().catch(() => false)) {
+        await search.fill(assetName);
+        await pause(page, 1500);
+        option = optionByName(list, assetName);
+        if (await option.isVisible().catch(() => false)) break;
+        await search.fill("");
+        await pause(page, 500);
+      }
     }
   }
   await option.waitFor({ state: "visible", timeout: 10_000 });
