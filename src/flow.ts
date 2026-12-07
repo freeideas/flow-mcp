@@ -12,6 +12,8 @@ export interface FlowState {
   inProject: boolean;
   plan?: string;
   credits_remaining?: number;
+  // Bought "AI credits" (Google One), a second pool that Flow spends once its own credits run out.
+  ai_credits_remaining?: number;
   composer?: string;
   hint?: string;
 }
@@ -34,7 +36,9 @@ export async function getFlowState(detailed = false): Promise<FlowState> {
   else if (!inProject) state.hint = "Signed in, but no project is open. Open or create a project in the Flow Chrome window.";
   else if (detailed) {
     state.plan = await page.getByRole("button", { name: "Account details" }).innerText().then((t) => t.trim().split("\n")[0], () => undefined);
-    state.credits_remaining = await readCredits(page).catch(() => undefined);
+    const credits = await readCredits(page).catch(() => undefined);
+    state.credits_remaining = credits?.flow;
+    state.ai_credits_remaining = credits?.ai;
     state.composer = await settingsTrigger(page).innerText().then((t) => t.replace(/\s+/g, " ").trim(), () => undefined);
   }
   return state;
@@ -87,19 +91,32 @@ async function closeAgentSettings(page: Page): Promise<void> {
 }
 
 // The balance only shows inside the account panel. That panel also holds "Sign out": never touch anything else in it.
-async function readCredits(page: Page): Promise<number | undefined> {
+// The account panel lists Flow's own credits and, under them, any bought AI credits, which Flow spends once its own
+// run out. Reading only the first made a topped-up account look empty (2026-12-07: 55 Flow credits, 2,500 AI credits).
+async function readCredits(page: Page): Promise<{ flow?: number; ai?: number }> {
   await dismissOverlays(page);
   await scrollToTop(page);
   await page.getByRole("button", { name: "Account details" }).click({ timeout: 5000 });
   const link = page.getByRole("link", { name: /Google Flow credits/ });
+  const number = (t: string) => {
+    const n = Number(t.replace(/[^\d]/g, ""));
+    return Number.isNaN(n) ? undefined : n;
+  };
   try {
     await link.waitFor({ state: "visible", timeout: 5000 });
-    const n = Number((await link.innerText()).replace(/[^\d]/g, ""));
-    return Number.isNaN(n) ? undefined : n;
+    const flow = number(await link.innerText());
+    const ai = page.getByText(/^[\d,]+ AI credits$/);
+    return { flow, ai: (await ai.count()) ? number(await ai.first().innerText()) : undefined };
   } finally {
     await dismissOverlays(page);
     await pause(page, 300);
   }
+}
+
+// Every credit Flow can still spend, its own and bought ones together: what a job's cost is measured against.
+async function readTotalCredits(page: Page): Promise<number | undefined> {
+  const c = await readCredits(page);
+  return c.flow === undefined && c.ai === undefined ? undefined : (c.flow ?? 0) + (c.ai ?? 0);
 }
 
 const settingsTrigger = (page: Page) => page.getByRole("button", { name: "Settings trigger" });
@@ -1270,7 +1287,7 @@ export async function runEdit(job: Job): Promise<string[]> {
   const title = s.edit_asset!;
 
   await ensureProjectGrid(page);
-  const balance = await readCredits(page).catch(() => undefined);
+  const balance = await readTotalCredits(page).catch(() => undefined);
   // New tiles always appear at the top, so the "before" snapshot is taken there, ahead of the search: scrolling
   // back to the top after the scan would unmount the tile we are about to click (the grid is virtualised).
   const before = await mediaIds(page);
@@ -1317,7 +1334,7 @@ export async function runEdit(job: Job): Promise<string[]> {
   const fresh = await waitForNewMedia(page, before, 1, 90_000, undefined, "video");
   mkdirSync(s.output_dir, { recursive: true });
   const saved = await downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality);
-  const after = await readCredits(page).catch(() => undefined);
+  const after = await readTotalCredits(page).catch(() => undefined);
   if (balance !== undefined && after !== undefined) job.credits = balance - after;
   return saved;
 }
@@ -1576,7 +1593,7 @@ export async function runContinue(job: Job): Promise<string[]> {
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
   const s = job.params;
-  const balance = await readCredits(page).catch(() => undefined);
+  const balance = await readTotalCredits(page).catch(() => undefined);
 
   await ensureProjectGrid(page);
   const wanted = s.continue_from!.toLowerCase();
@@ -1667,7 +1684,7 @@ export async function runContinue(job: Job): Promise<string[]> {
     job.progress = undefined;
     mkdirSync(s.output_dir, { recursive: true });
     const saved = await downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality);
-    const after = await readCredits(page).catch(() => undefined);
+    const after = await readTotalCredits(page).catch(() => undefined);
     if (balance !== undefined && after !== undefined) job.credits = balance - after;
     return saved;
   } finally {
@@ -1691,7 +1708,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
   const scenes = s.agent_scenes!;
 
   await ensureProjectGrid(page);
-  const balance = await readCredits(page).catch(() => undefined);
+  const balance = await readTotalCredits(page).catch(() => undefined);
 
   const files: string[] = [];
   const done = new Set<number>();
@@ -1792,7 +1809,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
   }
   job.failed_scenes = failed.length ? failed : undefined;
   step(job, "reading the credit balance");
-  const left = await readCredits(page).catch(() => undefined);
+  const left = await readTotalCredits(page).catch(() => undefined);
   step(job, undefined);
   files.sort();
   job.note = [
