@@ -393,7 +393,8 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   if (s.type === "video" && s.duration) await pickRadio(page, `${s.duration}s`);
   await pickRadio(page, `x${s.variants ?? 1}`);
   await pause(page, 600);
-  const costText = await page.getByRole("link", { name: /credits?$/ }).innerText();
+  // The composer's cost link ("20 credits"); Flow's low-credit banner has its own "... credits" link (.credit-banner-cta), so leave it out.
+  const costText = await page.getByRole("link", { name: /credits?$/ }).and(page.locator(":not(.credit-banner-cta)")).innerText();
   const cost = Number(costText.match(/\d+/)?.[0] ?? NaN);
   await page.keyboard.press("Escape");
   await pause(page, 400);
